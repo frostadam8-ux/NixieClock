@@ -14,7 +14,7 @@
 --   date mode:    day of month      : month   : year (2 digits)
 --
 -- Run with GHDL (see run_sim.sh):
---   ghdl -a --std=08 -fsynopsys main.vhd testbench.vhd
+--   ghdl -a --std=08 -fsynopsys NixieClockFPGA250Code.vhd NixieClockFPGA250Code_tb.vhd
 --   ghdl -e --std=08 -fsynopsys NixieClockFPGA250Code_tb
 --   ghdl -r --std=08 -fsynopsys NixieClockFPGA250Code_tb
 --------------------------------------------------------------------------------

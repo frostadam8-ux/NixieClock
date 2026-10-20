@@ -6,11 +6,8 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# The sources have no .vhd extension, so give GHDL copies that do.
-cp "$here/main" "$work/main.vhd"
-cp "$here/testbench" "$work/testbench.vhd"
-cd "$work"
-ghdl -a --std=08 -fsynopsys main.vhd testbench.vhd
+cd "$work"   # keep GHDL's library files out of the repo
+ghdl -a --std=08 -fsynopsys "$here/NixieClockFPGA250Code.vhd" "$here/NixieClockFPGA250Code_tb.vhd"
 ghdl -e --std=08 -fsynopsys NixieClockFPGA250Code_tb
 ghdl -r --std=08 -fsynopsys NixieClockFPGA250Code_tb --ieee-asserts=disable-at-0 "$@" \
   | tee "$here/sim.log"

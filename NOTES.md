@@ -4,8 +4,8 @@ Files:
 
 | File | What it is |
 |---|---|
-| `main` | The design (`NixieClockFPGA250Code`). Synthesize this one. |
-| `testbench` | Self-checking testbench (`NixieClockFPGA250Code_tb`). |
+| `NixieClockFPGA250Code.vhd` | The design (`NixieClockFPGA250Code`). Synthesize this one. |
+| `NixieClockFPGA250Code_tb.vhd` | Self-checking testbench (`NixieClockFPGA250Code_tb`). |
 | `run_sim.sh` | Compiles and runs the testbench with GHDL. Exits non-zero on failure. |
 
 `main_sim` is gone. The three timer constants are now generics whose defaults
@@ -45,7 +45,7 @@ synthesizes it without latches.
 
 ## What was fixed
 
-Each fix is marked `FIXED:` in `main`.
+Each fix is marked `FIXED:` in `NixieClockFPGA250Code.vhd`.
 
 ### 1. Latch on `out_DebouncedTestSw` ("This one was definately causing a problem!!!!!")
 
@@ -209,10 +209,6 @@ so run `./run_sim.sh` after each change and it will catch any regression.
 9. **Tube outputs as vectors** (`Tube2 : out std_logic_vector(9 downto 0)`)
    instead of 54 single-bit ports. That means updating the pin assignments, so
    it is the least urgent.
-
-10. **Give the files `.vhd` extensions** (e.g. `NixieClockFPGA250Code.vhd`,
-    `NixieClockFPGA250Code_tb.vhd`); most tools pick the language from the
-    extension. `run_sim.sh` copies them to `.vhd` names for now.
 
 For a sense of size: once 1-3 are done, the counters (seconds through years)
 should fit in about 200 lines, compared with ~1100 now, and that is where
