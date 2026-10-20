@@ -1,29 +1,39 @@
 --------------------------------------------------------------------------------
 -- NixieClockFPGA250Code.vhd
 --
--- Digital transcription of the printed/scanned source (fpga_code_compressed.pdf).
--- This is a faithful copy, NOT a bug-fixed rewrite: known issues the original
--- author flagged in their own comments (search "problem" below) are left
--- exactly as written, unresolved. Two things that looked wrong in an earlier
--- INCOMPLETE paste of this file are confirmed correct here and needed no fix:
---   * c_LED_1HZ = 10000000 (matches c_CNT_1HZ, as intended)
---   * DaysCounter / MonthsCounter / YearsCounter / leap-year logic is present
---     and complete
+-- Digital transcription of the printed/scanned source (fpga_code_compressed.pdf),
+-- with the problems the original author flagged in their comments fixed.
+-- Every fix is marked with a "FIXED:" comment; see NOTES.md for the list, and
+-- for ideas on simplifying/optimizing the code.
 --
--- IMPORTANT: This was retyped from a printout by an AI assistant. Treat this
--- the same way you'd treat any OCR transcription -- compile it first, and
--- spot-check the numeric literals (the conv_std_logic_vector(10#N#,4) values)
--- against your printed original, since a wrong digit there compiles cleanly
--- but silently changes rollover behavior.
+-- Simulation: the timer constants are now generics (g_CNT_500Hz, g_CNT_1HZ,
+-- g_LED_1HZ). Their defaults are the real 10 MHz values, so synthesize this
+-- file as-is; the testbench overrides them so a "second" is 64 clocks.
+-- Run ./run_sim.sh to check the design.
+--
+-- IMPORTANT: This was retyped from a printout by an AI assistant. Spot-check
+-- the numeric literals (the conv_std_logic_vector(10#N#,4) values) against
+-- your printed original, since a wrong digit there compiles cleanly but
+-- silently changes rollover behavior.
 --------------------------------------------------------------------------------
 
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
-use ieee.std_logic_signed.all;
+use ieee.std_logic_unsigned.all; --was std_logic_signed: that made every
+  --compare SIGNED, so "1000"/"1001" (8/9) were treated as -8/-7. That is why
+  --">=" comparisons "caused PROBLEMS in several places" (see NOTES.md).
 use ieee.std_logic_arith.all;
 
 entity NixieClockFPGA250Code is
+  generic (
+    --Timer terminal counts. The defaults are the real 10 MHz values used for
+    --the FPGA build. A testbench can override them (e.g. g_CNT_1HZ => 64) so a
+    --simulated 'second' is short, without needing a separate copy of this file.
+    g_CNT_500Hz : natural := 20000;      --For debouncing switch inputs
+    g_CNT_1HZ   : natural := 10000000;   --Normal Nixie Clk operation
+    g_LED_1HZ   : natural := 10000000    --For Nixie LED op.
+  );
   port (
     SysClk              : in  std_logic;
     PowerUpReset_L       : in  std_logic;
@@ -109,12 +119,12 @@ architecture rtl of NixieClockFPGA250Code is
   --This may not be the correct usage of their formula!
   --I want the digits to be 1 sec on and 1 sec off. It works!
 
-  constant c_CNT_500Hz : natural := 20000;      --For debouncing switch inputs
+  constant c_CNT_500Hz : natural := g_CNT_500Hz; --For debouncing switch inputs
   --constant c_CNT_10HZ : natural := 1000000;   --Might need this
   --constant c_CNT_4HZ  : natural := 2500000;   --Might need this
   --constant c_CNT_1HZ  : natural := 100000;    --For testing fast cnt (temp)
-  constant c_CNT_1HZ   : natural := 10000000;   --Normal Nixie Clk operation
-  constant c_LED_1HZ   : natural := 10000000;   --For Nixie LED op.
+  constant c_CNT_1HZ   : natural := g_CNT_1HZ;   --Normal Nixie Clk operation
+  constant c_LED_1HZ   : natural := g_LED_1HZ;   --For Nixie LED op.
   --constant c_CNT_Half_HZ : natural := 20000000; --Might need this
 
   --These signals will be the counters:
@@ -198,6 +208,8 @@ architecture rtl of NixieClockFPGA250Code is
   signal DaysCount         : std_logic_vector(3 downto 0) := "0000";
   signal TenDaysCount      : std_logic_vector(3 downto 0) := "0000";
   signal TotalDaysCntrCO_H : std_logic := '0';
+  signal DayOfMonthBCD     : std_logic_vector(7 downto 0);
+  signal LastDayOfMonthBCD : std_logic_vector(7 downto 0);
 
   signal MonthsCount          : std_logic_vector(3 downto 0) := "0000";
   signal TenMonthsCount       : std_logic_vector(3 downto 0) := "0000";
@@ -420,10 +432,6 @@ begin
         Sample2Mode12or24Hour_H <= Sample2Mode12or24Hour_H;
         DebouncedMode12or24Hour_H <= DebouncedMode12or24Hour_H;
       end if;
-    else --These below happen regardless of the clock. Makes code more robust
-      Sample1Mode12or24Hour_H <= Sample1Mode12or24Hour_H;
-      Sample2Mode12or24Hour_H <= Sample2Mode12or24Hour_H;
-      DebouncedMode12or24Hour_H <= DebouncedMode12or24Hour_H;
     end if;
   end process Mode12or24HourSwDebounce;
 
@@ -445,10 +453,6 @@ begin
         Sample2TimeorDateMode_H <= Sample2TimeorDateMode_H;
         DebouncedTimeorDateMode_H <= DebouncedTimeorDateMode_H;
       end if;
-    else --These below happen regardless of the clock. Makes code more robust
-      Sample1TimeorDateMode_H <= Sample1TimeorDateMode_H;
-      Sample2TimeorDateMode_H <= Sample2TimeorDateMode_H;
-      DebouncedTimeorDateMode_H <= DebouncedTimeorDateMode_H;
     end if;
   end process TimeorDateModeSwDebounce;
 
@@ -470,17 +474,18 @@ begin
         Sample2RunorHoldTime_H <= Sample2RunorHoldTime_H;
         DebouncedRunorHoldTime_H <= DebouncedRunorHoldTime_H;
       end if;
-    else --These below happen regardless of the clock. Makes code more robust
-      Sample1RunorHoldTime_H <= Sample1RunorHoldTime_H;
-      Sample2RunorHoldTime_H <= Sample2RunorHoldTime_H;
-      DebouncedRunorHoldTime_H <= DebouncedRunorHoldTime_H;
     end if;
   end process RunorHoldTimeSwDebounce;
 
   --Jason's method of switch debouncing
-  ManualResetSwDebounce: process (SysClk, MasterReset_H) is
+  --FIXED: this debouncer used to be cleared by MasterReset_H, i.e. by the very
+  --reset it creates. Holding the button then gave a string of short reset
+  --pulses instead of a steady reset, and between pulses the clock ran (the
+  --Run/Hold debouncer was cleared too). Now only the power-up reset clears it,
+  --so the clock stays in reset for as long as the button is held.
+  ManualResetSwDebounce: process (SysClk, PowerUpReset_L) is
   begin
-    if (MasterReset_H = '1') then
+    if (PowerUpReset_L = '0') then
       DebouncedManualReset_H <= '0';
       Sample1ManualReset_H <= '0';
       Sample2ManualReset_H <= '0';
@@ -495,10 +500,6 @@ begin
         Sample2ManualReset_H <= Sample2ManualReset_H;
         DebouncedManualReset_H <= DebouncedManualReset_H;
       end if;
-    else --These below happen regardless of the clock. Makes code more robust
-      Sample1ManualReset_H <= Sample1ManualReset_H;
-      Sample2ManualReset_H <= Sample2ManualReset_H;
-      DebouncedManualReset_H <= DebouncedManualReset_H;
     end if;
   end process ManualResetSwDebounce;
 
@@ -520,10 +521,6 @@ begin
         Sample2SetSecs_Yrs_H <= Sample2SetSecs_Yrs_H;
         DebouncedSetSecs_Yrs_H <= DebouncedSetSecs_Yrs_H;
       end if;
-    else --These below happen regardless of the clock. Makes code more robust
-      Sample1SetSecs_Yrs_H <= Sample1SetSecs_Yrs_H;
-      Sample2SetSecs_Yrs_H <= Sample2SetSecs_Yrs_H;
-      DebouncedSetSecs_Yrs_H <= DebouncedSetSecs_Yrs_H;
     end if;
   end process SetSecs_YrsSwDebounce;
 
@@ -545,10 +542,6 @@ begin
         Sample2Set10Secs_Yrs_H <= Sample2Set10Secs_Yrs_H;
         DebouncedSet10Secs_Yrs_H <= DebouncedSet10Secs_Yrs_H;
       end if;
-    else --These below happen regardless of the clock. Makes code more robust
-      Sample1Set10Secs_Yrs_H <= Sample1Set10Secs_Yrs_H;
-      Sample2Set10Secs_Yrs_H <= Sample2Set10Secs_Yrs_H;
-      DebouncedSet10Secs_Yrs_H <= DebouncedSet10Secs_Yrs_H;
     end if;
   end process Set10Secs_YrsSwDebounce;
 
@@ -570,10 +563,6 @@ begin
         Sample2SetMins_Mnths_H <= Sample2SetMins_Mnths_H;
         DebouncedSetMins_Mnths_H <= DebouncedSetMins_Mnths_H;
       end if;
-    else --These below happen regardless of the clock. Makes code more robust
-      Sample1SetMins_Mnths_H <= Sample1SetMins_Mnths_H;
-      Sample2SetMins_Mnths_H <= Sample2SetMins_Mnths_H;
-      DebouncedSetMins_Mnths_H <= DebouncedSetMins_Mnths_H;
     end if;
   end process SetMins_MnthsSwDebounce;
 
@@ -595,10 +584,6 @@ begin
         Sample2Set10Mins_Mnths_H <= Sample2Set10Mins_Mnths_H;
         DebouncedSet10Mins_Mnths_H <= DebouncedSet10Mins_Mnths_H;
       end if;
-    else --These below happen regardless of the clock. Makes code more robust
-      Sample1Set10Mins_Mnths_H <= Sample1Set10Mins_Mnths_H;
-      Sample2Set10Mins_Mnths_H <= Sample2Set10Mins_Mnths_H;
-      DebouncedSet10Mins_Mnths_H <= DebouncedSet10Mins_Mnths_H;
     end if;
   end process Set10Mins_MnthsSwDebounce;
 
@@ -624,6 +609,11 @@ begin
   --end process Test;
 
   --Jason's method of switch debouncing --This code works now!!
+  --FIXED: out_DebouncedTestSw used to be assigned in this process, including
+  --in an 'else' branch outside the clock edge. That is not a flip-flop, so
+  --synthesis inferred a LATCH (the "definately causing a problem" above).
+  --It is now a plain concurrent assignment at the bottom of the file, and
+  --none of the debouncers have code outside the reset/clock-edge branches.
   SetHours_DaysSwDebounce: process (SysClk, MasterReset_H) is
   begin
     if (MasterReset_H = '1') then
@@ -636,18 +626,11 @@ begin
         Sample2SetHours_Days_H <= Sample1SetHours_Days_H;
         DebouncedSetHours_Days_H <= (Sample1SetHours_Days_H) and
           (Sample2SetHours_Days_H) and (SetHours_Days_H); --Asserts signal
-        out_DebouncedTestSw <= DebouncedSetHours_Days_H; --Added this line!!!!
       else --These below get clocked in by 10MHz clock when TMR /= 1
         Sample1SetHours_Days_H <= Sample1SetHours_Days_H;
         Sample2SetHours_Days_H <= Sample2SetHours_Days_H;
         DebouncedSetHours_Days_H <= DebouncedSetHours_Days_H;
-        out_DebouncedTestSw <= DebouncedSetHours_Days_H; --Added this line!!!!
       end if;
-    else --These below happen regardless of the clock. Makes code more robust
-      Sample1SetHours_Days_H <= Sample1SetHours_Days_H;
-      Sample2SetHours_Days_H <= Sample2SetHours_Days_H;
-      DebouncedSetHours_Days_H <= DebouncedSetHours_Days_H;
-      out_DebouncedTestSw <= DebouncedSetHours_Days_H; --Added this line! --To make it work!
     end if;
   end process SetHours_DaysSwDebounce;
 
@@ -669,10 +652,6 @@ begin
         Sample2Set10Hrs_Days_H <= Sample2Set10Hrs_Days_H;
         DebouncedSet10Hrs_Days_H <= DebouncedSet10Hrs_Days_H;
       end if;
-    else --These below happen regardless of the clock. Makes code more robust
-      Sample1Set10Hrs_Days_H <= Sample1Set10Hrs_Days_H;
-      Sample2Set10Hrs_Days_H <= Sample2Set10Hrs_Days_H;
-      DebouncedSet10Hrs_Days_H <= DebouncedSet10Hrs_Days_H;
     end if;
   end process Set10Hrs_DaysSwDebounce;
 
@@ -847,100 +826,41 @@ begin
     end if;
   end process TenMinutesCounter;
 
-  --This process is what generates the Hours and TenHours Time Count for the
-  --12 Hour Mode time display. Joel Nelsen wrote this code.
-  -----I may want to 'simplify' the logic used here!-----
-  -----(But only for me to more easily understand.) It does work!-----
-  --This code handles/works both the Hours and the Ten Hours code together.
-  --Added Jasons suggestions to Joel's code
-  Hrsand10HrsCounter_12HrMode: process (SysClk, MasterReset_H) is
+  --FIXED: The 12 Hour Mode used to have its own Hours/TenHours counter
+  --(Joel's Hrsand10HrsCounter_12HrMode process). The two counters were only
+  --in step if the time was never set: setting the time in 12 Hour Mode did not
+  --change the 24 hour count (which is what advances the date at midnight), and
+  --setting it in 24 Hour Mode did not change the 12 hour count. There is now
+  --one time of day (the 24 hour count), set in either mode, and the 12 hour
+  --display is worked out from it: 00 -> 12, 13 -> 01 ... 23 -> 11.
+  --(There is no AM/PM indicator, so set the time in 24 Hour Mode.)
+  TwelveHourDisplay: process (TenHrsCnt_24HrMode, HrsCnt_24HrMode) is
   begin
-    --starting async logic section
-    if (MasterReset_H = '1') then --async logic for the reset
-      TenHrsCnt_12HrMode <= conv_std_logic_vector(10#0#, 4); --Set Cnt to 0
-      HrsCnt_12HrMode <= conv_std_logic_vector(10#0#, 4); --Set Hrs Cnt to 0
-      --TenHrsCntrCO_H <= '0'; --Should not need this - no carryout needed
-    elsif (rising_edge(SysClk)) then --async logic for the clock
-      --starting sync logic section
-      if (r_TMR_1HZ = '1') and (DebouncedRunorHoldTime_H = '0') and
-         (TenMinsCntrCO_H = '1') and (MinsCntrCO_H = '1') and
-         (TenSecsCntrCO_H = '1') and (SecsCntrCO_H = '1') then
-        if (TenHrsCnt_12HrMode = conv_std_logic_vector(10#1#, 4)) then
-          if (HrsCnt_12HrMode = conv_std_logic_vector(10#2#, 4)) then
-            TenHrsCnt_12HrMode <= conv_std_logic_vector(10#0#, 4);
-            HrsCnt_12HrMode <= conv_std_logic_vector(10#1#, 4);
-          elsif (HrsCnt_12HrMode = conv_std_logic_vector(10#1#, 4)) then
-            --leaving the TenHrsCnt at 1 - Joel
-            HrsCnt_12HrMode <= conv_std_logic_vector(10#2#, 4);
-            TenHrsCnt_12HrMode <= TenHrsCnt_12HrMode;
-          else --HrsCnt is implied to be at 0 - Joel
-            --leaving the TenHrsCnt at 1
-            HrsCnt_12HrMode <= conv_std_logic_vector(10#1#, 4);
-            TenHrsCnt_12HrMode <= TenHrsCnt_12HrMode;
-          end if;
-        else --TenHrsCnt is implied to be at 0 - Joel
-          if (HrsCnt_12HrMode = conv_std_logic_vector(10#9#, 4)) then
-            TenHrsCnt_12HrMode <= conv_std_logic_vector(10#1#, 4);
-            HrsCnt_12HrMode <= conv_std_logic_vector(10#0#, 4);
-          else --TenHrsCnt stays at 0 - Joel
-            TenHrsCnt_12HrMode <= TenHrsCnt_12HrMode;
-            HrsCnt_12HrMode <= HrsCnt_12HrMode + 1; --Counter gets incremented
-          end if;
-        end if;
-      --Hours Hold and Set functions for the Hours Count in the 12 Hour Mode
-      --This code does not count the Hours it just increments the Hours count
-      --for setting the count
-      --Hold Hours counting function code (12 Hour Mode)
-      elsif (r_TMR_1Hz = '1') and (DebouncedRunorHoldTime_H = '1') and
-            (DebouncedTimeorDateMode_H = '0') and (DebouncedMode12or24Hour_H = '0') and
-            (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
-        HrsCnt_12HrMode <= HrsCnt_12HrMode; --Hold HoursCnt in 12HrMode
-        TenHrsCnt_12HrMode <= TenHrsCnt_12HrMode; --Hold TenHrsCnt in 12HrMode
-      --Set Hours count function code (12 Hour Mode)
-      elsif (r_TMR_1Hz = '1') and (DebouncedRunorHoldTime_H = '1') and
-            (DebouncedTimeorDateMode_H = '0') and (DebouncedMode12or24Hour_H = '0') and
-            (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '1') then
-        if (TenHrsCnt_12HrMode = conv_std_logic_vector(10#0#, 4)) and
-           (HrsCnt_12HrMode = conv_std_logic_vector(10#9#, 4)) then --->= NO
-          HrsCnt_12HrMode <= conv_std_logic_vector(10#1#, 4);
-          TenHrsCnt_12HrMode <= conv_std_logic_vector(10#0#, 4);
-        elsif (TenHrsCnt_12HrMode = conv_std_logic_vector(10#1#, 4)) and
-              (HrsCnt_12HrMode = conv_std_logic_vector(10#2#, 4)) then
-          HrsCnt_12HrMode <= conv_std_logic_vector(10#1#, 4);
-          TenHrsCnt_12HrMode <= conv_std_logic_vector(10#0#, 4);
-        else
-          HrsCnt_12HrMode <= HrsCnt_12HrMode + 1;
-          TenHrsCnt_12HrMode <= TenHrsCnt_12HrMode;
-        end if;
-      --Ten Hours Hold and Set functions for the Ten Hours Count in the 12 Hour Mode
-      --This code does not count the Hours it just increments the Hours count
-      --for setting the count
-      --Hold Ten Hours counting function code (12 Hour Mode)
-      elsif (r_TMR_1Hz = '1') and (DebouncedRunorHoldTime_H = '1') and
-            (DebouncedTimeorDateMode_H = '0') and (DebouncedMode12or24Hour_H = '0') and
-            (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
-        HrsCnt_12HrMode <= HrsCnt_12HrMode; --Hold HoursCnt in 12HrMode
-        TenHrsCnt_12HrMode <= TenHrsCnt_12HrMode; --Hold TenHrsCnt in 12HrMode
-      --Set Ten Hours count function code (12 Hour Mode)
-      elsif (r_TMR_1Hz = '1') and (DebouncedRunorHoldTime_H = '1') and
-            (DebouncedTimeorDateMode_H = '0') and (DebouncedMode12or24Hour_H = '0') and
-            (DebouncedSet10Hrs_Days_H = '1') and (DebouncedSetHours_Days_H = '0') then
-        if (TenHrsCnt_12HrMode = conv_std_logic_vector(10#0#, 4)) then
-          TenHrsCnt_12HrMode <= conv_std_logic_vector(10#1#, 4);
-          HrsCnt_12HrMode <= conv_std_logic_vector(10#0#, 4);
-        elsif (TenHrsCnt_12HrMode = conv_std_logic_vector(10#1#, 4)) then
-          TenHrsCnt_12HrMode <= conv_std_logic_vector(10#0#, 4);
-          HrsCnt_12HrMode <= conv_std_logic_vector(10#1#, 4);
-        else
-          TenHrsCnt_12HrMode <= TenHrsCnt_12HrMode;
-          HrsCnt_12HrMode <= HrsCnt_12HrMode;
-        end if;
-      end if; --ending async logic section
+    if (TenHrsCnt_24HrMode = conv_std_logic_vector(10#0#, 4)) and
+       (HrsCnt_24HrMode = conv_std_logic_vector(10#0#, 4)) then          --00 -> 12
+      TenHrsCnt_12HrMode <= conv_std_logic_vector(10#1#, 4);
+      HrsCnt_12HrMode <= conv_std_logic_vector(10#2#, 4);
+    elsif (TenHrsCnt_24HrMode = conv_std_logic_vector(10#0#, 4)) or
+          ((TenHrsCnt_24HrMode = conv_std_logic_vector(10#1#, 4)) and
+           (HrsCnt_24HrMode <= conv_std_logic_vector(10#2#, 4))) then  --01-12 same
+      TenHrsCnt_12HrMode <= TenHrsCnt_24HrMode;
+      HrsCnt_12HrMode <= HrsCnt_24HrMode;
+    elsif (TenHrsCnt_24HrMode = conv_std_logic_vector(10#1#, 4)) then  --13-19 -> 01-07
+      TenHrsCnt_12HrMode <= conv_std_logic_vector(10#0#, 4);
+      HrsCnt_12HrMode <= HrsCnt_24HrMode - 2;
+    elsif (HrsCnt_24HrMode <= conv_std_logic_vector(10#1#, 4)) then    --20-21 -> 08-09
+      TenHrsCnt_12HrMode <= conv_std_logic_vector(10#0#, 4);
+      HrsCnt_12HrMode <= HrsCnt_24HrMode + 8;
+    else                                                               --22-23 -> 10-11
+      TenHrsCnt_12HrMode <= conv_std_logic_vector(10#1#, 4);
+      HrsCnt_12HrMode <= HrsCnt_24HrMode - 2;
     end if;
-  end process Hrsand10HrsCounter_12HrMode;
+  end process TwelveHourDisplay;
 
   --This process is what generates the Hours and TenHours Time Count for the
   --24 Hour Mode time display. Jeff wrote this code. Included Jason's corrections.
+  --This is now THE time of day for both modes (see TwelveHourDisplay above),
+  --so its Hold and Set branches work in 12 Hour Mode too.
   --This code handles/works both the Hours and the Ten Hours code together.
   Hrsand10HrsCounter_24HrMode: process (SysClk, MasterReset_H) is
   begin
@@ -1006,14 +926,14 @@ begin
       --for setting the count
       --Hold Hours counting function code (24 Hour Mode)
       elsif (r_TMR_1Hz = '1') and (DebouncedRunorHoldTime_H = '1') and
-            (DebouncedTimeorDateMode_H = '0') and (DebouncedMode12or24Hour_H = '1') and
+            (DebouncedTimeorDateMode_H = '0') and --(either 12 or 24 Hour Mode)
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
         HrsCnt_24HrMode <= HrsCnt_24HrMode; --Hold HoursCnt in 24HrMode
         TenHrsCnt_24HrMode <= TenHrsCnt_24HrMode; --Hold TenHrsCnt in 24HrMode
         TenHrsCntrCO24HrMode_H <= TenHrsCntrCO24HrMode_H; --Hold TenHrsCntrCO
       --Set Hours count function code (24 Hour Mode)
       elsif (r_TMR_1Hz = '1') and (DebouncedRunorHoldTime_H = '1') and
-            (DebouncedTimeorDateMode_H = '0') and (DebouncedMode12or24Hour_H = '1') and
+            (DebouncedTimeorDateMode_H = '0') and --(either 12 or 24 Hour Mode)
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '1') then
         if (TenHrsCnt_24HrMode = conv_std_logic_vector(10#0#, 4)) and --->= NO
            (HrsCnt_24HrMode = conv_std_logic_vector(10#9#, 4)) then
@@ -1045,14 +965,14 @@ begin
       --count for setting the count
       --Hold Ten Hours counting function code (24 Hour Mode)
       elsif (r_TMR_1Hz = '1') and (DebouncedRunorHoldTime_H = '1') and
-            (DebouncedTimeorDateMode_H = '0') and (DebouncedMode12or24Hour_H = '1') and
+            (DebouncedTimeorDateMode_H = '0') and --(either 12 or 24 Hour Mode)
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
         HrsCnt_24HrMode <= HrsCnt_24HrMode; --Hold HoursCnt in 24HrMode
         TenHrsCnt_24HrMode <= TenHrsCnt_24HrMode; --Hold TenHrsCnt in 24HrMode
         TenHrsCntrCO24HrMode_H <= TenHrsCntrCO24HrMode_H; --Hold TenHrsCntrCO
       --Set Ten Hours count function code (24 Hour Mode)
       elsif (r_TMR_1Hz = '1') and (DebouncedRunorHoldTime_H = '1') and
-            (DebouncedTimeorDateMode_H = '0') and (DebouncedMode12or24Hour_H = '1') and
+            (DebouncedTimeorDateMode_H = '0') and --(either 12 or 24 Hour Mode)
             (DebouncedSet10Hrs_Days_H = '1') and (DebouncedSetHours_Days_H = '0') then
         if (TenHrsCnt_24HrMode = conv_std_logic_vector(10#0#, 4)) then
           TenHrsCnt_24HrMode <= conv_std_logic_vector(10#1#, 4);
@@ -1063,6 +983,9 @@ begin
           HrsCnt_24HrMode <= conv_std_logic_vector(10#0#, 4);
           TenHrsCntrCO24HrMode_H <= '0';
         --This code has a problem! Told to do 2 different things when 10Hours = 2!
+        --CHECKED: the code below is fine as it is. Ten Hours 1 -> 2 clears the
+        --ones digit, so 23 (and the CO) can only be reached with the ones
+        --button, which does set the CO. The testbench covers this case.
         --Recheck when advancing the Days Count.
         --Right now the setting procedure makes you set the hours last and
         --therefore this may not even be a problem because the CO gets set as
@@ -1100,6 +1023,21 @@ begin
   --ThirtyOneDayMonths_H <= '1'; --1cnt or 3cnt or 5cnt or 7cnt or 8cnt or 10cnt or 12cnt
   --ThirtyDayMonths_H <= '0'; --4cnt or 6cnt or 9cnt or 11cnt
 
+  --FIXED: TotalDaysCntrCO_H ("today is the last day of the month") used to be
+  --a register that each branch below had to set or clear. The set-Ten-Days
+  --branches can't know the right value ("Cannot generate a proper Carry Out
+  --when setting the Tens Days count!"), so e.g. setting Feb 18 -> 28 left the
+  --CO at '0' and the month never advanced. It is now worked out directly from
+  --the day and the month length, so it is always right, however the day was
+  --reached. Using >= also catches an illegal day left over from changing the
+  --month (e.g. 31 then set the month to April), which now rolls to the 1st.
+  DayOfMonthBCD <= TenDaysCount & DaysCount;
+  LastDayOfMonthBCD <= x"28" when (MonthFebruary_H = '1') and (LeapYearFlag_H = '0') else
+                       x"29" when (MonthFebruary_H = '1') else
+                       x"30" when (ThirtyDayMonths_H = '1') else
+                       x"31";
+  TotalDaysCntrCO_H <= '1' when (DayOfMonthBCD >= LastDayOfMonthBCD) else '0';
+
   --The process that generates the Days Date Count and incorporates the
   --DebouncedRunorHoldTime_H switch and the DebouncedTimeorDateMode_H switch and
   --the DebouncedSetHours_Days_H switch and the DebouncedSet10Hours_Days_H switch.
@@ -1110,7 +1048,6 @@ begin
     if (MasterReset_H = '1') then
       DaysCount <= conv_std_logic_vector(10#1#, 4); --Sets cntr to 1 on Reset
       TenDaysCount <= conv_std_logic_vector(10#0#, 4); --Sets cntr to 0 on Reset
-      TotalDaysCntrCO_H <= '0'; --Needed for count to initialize at 0
     elsif (rising_edge(SysClk)) then
       --***#1 THIS CODE IS FOR GENERATING THE DAYS COUNT IN FEBRUARY FOR NON LEAP YEARS***
       if (r_TMR_1HZ = '1') and (LeapYearFlag_H = '0') and
@@ -1119,27 +1056,22 @@ begin
          (TenMinsCntrCO_H = '1') and (MinsCntrCO_H = '1') and
          (TenSecsCntrCO_H = '1') and (SecsCntrCO_H = '1') and
          (TenHrsCntrCO24HrMode_H = '1') then --updates on the 24 Hours Count
-        if (DaysCount = conv_std_logic_vector(10#8#, 4)) and --->= NO
-           (TenDaysCount = conv_std_logic_vector(10#2#, 4)) then
+        if (TotalDaysCntrCO_H = '1') then --last day (28) or past it
           DaysCount <= conv_std_logic_vector(10#1#, 4); --Count goes to 1 here
           TenDaysCount <= conv_std_logic_vector(10#0#, 4); --reset 10Days Count
-          TotalDaysCntrCO_H <= '0';
         elsif (DaysCount = conv_std_logic_vector(10#9#, 4)) and --->= NO
               --using >= should be more robust, BUT caused PROBLEMS in several places!
               ((TenDaysCount = conv_std_logic_vector(10#0#, 4)) or
                (TenDaysCount = conv_std_logic_vector(10#1#, 4))) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= TenDaysCount + 1;
-          TotalDaysCntrCO_H <= '0';
         elsif (DaysCount = conv_std_logic_vector(10#7#, 4)) and
               (TenDaysCount = conv_std_logic_vector(10#2#, 4)) then
           DaysCount <= conv_std_logic_vector(10#8#, 4);
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '1'; --CO generated in this pass
         else
           DaysCount <= DaysCount + 1;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --Days Hold and Set functions for the Days Count in the Date Mode
       --This code does not count the Days it just increments the Days count
@@ -1152,7 +1084,6 @@ begin
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
         DaysCount <= DaysCount; --Hold DaysCount
         TenDaysCount <= TenDaysCount; --Hold TenDaysCount
-        TotalDaysCntrCO_H <= TotalDaysCntrCO_H; --HoldTotalDaysCntrCO
       --Set Non Leap Years - Days setting function code
       elsif (r_TMR_1Hz = '1') and (LeapYearFlag_H = '0') and
             (MonthFebruary_H = '1') and (ThirtyDayMonths_H = '0') and
@@ -1176,22 +1107,18 @@ begin
            (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#1#, 4); --can never be a 00 day
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#1#, 4)) and
               (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= conv_std_logic_vector(10#1#, 4);
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#2#, 4)) and
               (DaysCount = conv_std_logic_vector(10#7#, 4)) then
-          TotalDaysCntrCO_H <= '1'; --CO generated in this pass
           DaysCount <= conv_std_logic_vector(10#8#, 4);
           TenDaysCount <= TenDaysCount;
         elsif (TenDaysCount = conv_std_logic_vector(10#2#, 4)) and
               (DaysCount = conv_std_logic_vector(10#8#, 4)) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         elsif ((DaysCount = conv_std_logic_vector(10#9#, 4)) and --checks for
                (TenDaysCount = conv_std_logic_vector(10#2#, 4))) or --illegal codes
               ((DaysCount = conv_std_logic_vector(10#0#, 4)) and
@@ -1200,11 +1127,9 @@ begin
                (TenDaysCount = conv_std_logic_vector(10#3#, 4))) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         else
           DaysCount <= DaysCount + 1;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --Ten Days Hold and Set functions for the Ten Days Count in the Date Mode
       --This code does not count the Ten Days it just increments the Ten Days
@@ -1217,7 +1142,6 @@ begin
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
         DaysCount <= DaysCount; --Hold DaysCount
         TenDaysCount <= TenDaysCount; --Hold TenDaysCount
-        TotalDaysCntrCO_H <= TotalDaysCntrCO_H; --HoldTotalDaysCntrCO
       --Set Non Leap Years - Ten Days setting function code
       elsif (r_TMR_1Hz = '1') and (LeapYearFlag_H = '0') and
             (MonthFebruary_H = '1') and (ThirtyDayMonths_H = '0') and
@@ -1240,11 +1164,10 @@ begin
         if (TenDaysCount = conv_std_logic_vector(10#0#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#1#, 4);
           DaysCount <= DaysCount;
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#1#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#2#, 4);
-          DaysCount <= DaysCount;
-          TotalDaysCntrCO_H <= '0';
+          DaysCount <= conv_std_logic_vector(10#0#, 4); --FIXED: was DaysCount,
+          --which turned 19 into an illegal Feb 29 in a non leap year
         --The code had a problem! Was told to do 2 different things when 10Days = 2!
         --Cannot generate a proper Carry Out when setting the Tens Days count!
         --Right now the setting procedure makes you set the Days last and
@@ -1260,7 +1183,6 @@ begin
         elsif (TenDaysCount = conv_std_logic_vector(10#2#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
           DaysCount <= conv_std_logic_vector(10#1#, 4); --can never be a 00 day
-          TotalDaysCntrCO_H <= '0';
         elsif ((DaysCount = conv_std_logic_vector(10#9#, 4)) and --checks for
                (TenDaysCount = conv_std_logic_vector(10#2#, 4))) or --illegal codes
               ((DaysCount = conv_std_logic_vector(10#0#, 4)) and
@@ -1269,11 +1191,9 @@ begin
                (TenDaysCount = conv_std_logic_vector(10#3#, 4))) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         else
           DaysCount <= DaysCount;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --***#2 THIS CODE IS FOR GENERATING THE DAYS COUNT IN FEBRUARY FOR LEAP YEARS***
       elsif (r_TMR_1HZ = '1') and (LeapYearFlag_H = '1') and
@@ -1282,27 +1202,22 @@ begin
             (TenMinsCntrCO_H = '1') and (MinsCntrCO_H = '1') and
             (TenSecsCntrCO_H = '1') and (SecsCntrCO_H = '1') and
             (TenHrsCntrCO24HrMode_H = '1') then --updates on the 24 Hours Count
-        if (DaysCount = conv_std_logic_vector(10#9#, 4)) and --->= NO
-           (TenDaysCount = conv_std_logic_vector(10#2#, 4)) then
+        if (TotalDaysCntrCO_H = '1') then --last day (29) or past it
           DaysCount <= conv_std_logic_vector(10#1#, 4); --Days Count goes to 1 here
           TenDaysCount <= conv_std_logic_vector(10#0#, 4); --reset 10Days Count
-          TotalDaysCntrCO_H <= '0';
         elsif (DaysCount = conv_std_logic_vector(10#9#, 4)) and --->= NO
               --using >= should be more robust, BUT caused PROBLEMS in several places!
               ((TenDaysCount = conv_std_logic_vector(10#0#, 4)) or
                (TenDaysCount = conv_std_logic_vector(10#1#, 4))) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= TenDaysCount + 1;
-          TotalDaysCntrCO_H <= '0';
         elsif (DaysCount = conv_std_logic_vector(10#8#, 4)) and
               (TenDaysCount = conv_std_logic_vector(10#2#, 4)) then
           DaysCount <= conv_std_logic_vector(10#9#, 4);
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '1'; --CO generated in this pass
         else
           DaysCount <= DaysCount + 1;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --Days Hold and Set functions for the Days Count in the Date Mode
       --This code does not count the Days it just increments the Days count
@@ -1315,7 +1230,6 @@ begin
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
         DaysCount <= DaysCount; --Hold DaysCount
         TenDaysCount <= TenDaysCount; --Hold TenDaysCount
-        TotalDaysCntrCO_H <= TotalDaysCntrCO_H; --HoldTotalDaysCntrCO
       --Set Leap Year - Days setting function code
       elsif (r_TMR_1Hz = '1') and (LeapYearFlag_H = '1') and
             (MonthFebruary_H = '1') and (ThirtyDayMonths_H = '0') and
@@ -1326,33 +1240,27 @@ begin
            (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#1#, 4)) and
               (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= conv_std_logic_vector(10#1#, 4);
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#2#, 4)) and
               (DaysCount = conv_std_logic_vector(10#8#, 4)) then
-          TotalDaysCntrCO_H <= '1'; --CO generated in this pass
           DaysCount <= conv_std_logic_vector(10#9#, 4);
           TenDaysCount <= TenDaysCount;
         elsif (TenDaysCount = conv_std_logic_vector(10#2#, 4)) and
               (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= conv_std_logic_vector(10#2#, 4);
-          TotalDaysCntrCO_H <= '0';
         elsif ((DaysCount = conv_std_logic_vector(10#0#, 4)) and
                (TenDaysCount = conv_std_logic_vector(10#3#, 4))) or --checks for
               ((DaysCount = conv_std_logic_vector(10#1#, 4)) and --illegal codes
                (TenDaysCount = conv_std_logic_vector(10#3#, 4))) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         else
           DaysCount <= DaysCount + 1;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --Ten Days Hold and Set functions for the Ten Days Count in the Date Mode
       --This code does not count the Ten Days it just increments the Ten Days
@@ -1365,7 +1273,6 @@ begin
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
         DaysCount <= DaysCount; --Hold DaysCount
         TenDaysCount <= TenDaysCount; --Hold TenDaysCount
-        TotalDaysCntrCO_H <= TotalDaysCntrCO_H; --HoldTotalDaysCntrCO
       --Set Leap Years - Ten Days setting function code
       elsif (r_TMR_1Hz = '1') and (LeapYearFlag_H = '1') and
             (MonthFebruary_H = '1') and (ThirtyDayMonths_H = '0') and
@@ -1375,11 +1282,9 @@ begin
         if (TenDaysCount = conv_std_logic_vector(10#0#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#1#, 4);
           DaysCount <= DaysCount;
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#1#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#2#, 4);
           DaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         --The code had a problem! Was told to do 2 different things when 10Days = 2!
         --Cannot generate a proper Carry Out when setting the Tens Days count!
         --Right now the setting procedure makes you set the Days last and
@@ -1395,18 +1300,15 @@ begin
         elsif (TenDaysCount = conv_std_logic_vector(10#2#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
           DaysCount <= conv_std_logic_vector(10#1#, 4); --can never be a 00 day
-          TotalDaysCntrCO_H <= '0';
         elsif ((DaysCount = conv_std_logic_vector(10#0#, 4)) and
                (TenDaysCount = conv_std_logic_vector(10#3#, 4))) or --checks for
               ((DaysCount = conv_std_logic_vector(10#1#, 4)) and --illegal codes
                (TenDaysCount = conv_std_logic_vector(10#3#, 4))) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         else
           TenDaysCount <= TenDaysCount;
           DaysCount <= DaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --***#3 THIS CODE IS FOR GENERATING THE DAYS COUNT IN MONTHS CONTAINING 30 DAYS***
       elsif (r_TMR_1HZ = '1') and (ThirtyDayMonths_H = '1') and
@@ -1415,27 +1317,22 @@ begin
             (TenMinsCntrCO_H = '1') and (MinsCntrCO_H = '1') and
             (TenSecsCntrCO_H = '1') and (SecsCntrCO_H = '1') and
             (TenHrsCntrCO24HrMode_H = '1') then --updates on the 24 Hours Count
-        if (DaysCount = conv_std_logic_vector(10#0#, 4)) and --->= NO
-           (TenDaysCount = conv_std_logic_vector(10#3#, 4)) then
+        if (TotalDaysCntrCO_H = '1') then --last day (30) or past it
           DaysCount <= conv_std_logic_vector(10#1#, 4); --Count goes to 1 here
           TenDaysCount <= conv_std_logic_vector(10#0#, 4); --reset 10Days Count
-          TotalDaysCntrCO_H <= '0'; --reset the CO here on the next possible count
         elsif (DaysCount = conv_std_logic_vector(10#9#, 4)) and --->= NO
               --using >= should be more robust, BUT caused PROBLEMS in several places!
               ((TenDaysCount = conv_std_logic_vector(10#0#, 4)) or
                (TenDaysCount = conv_std_logic_vector(10#1#, 4))) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= TenDaysCount + 1;
-          TotalDaysCntrCO_H <= '0';
         elsif (DaysCount = conv_std_logic_vector(10#9#, 4)) and
               (TenDaysCount = conv_std_logic_vector(10#2#, 4)) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= conv_std_logic_vector(10#3#, 4);
-          TotalDaysCntrCO_H <= '1'; --CO generated in this pass
         else
           DaysCount <= DaysCount + 1;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --Days Hold and Set functions for the Days Count in the Date Mode
       --This code does not count the Days it just increments the Days count
@@ -1448,7 +1345,6 @@ begin
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
         DaysCount <= DaysCount; --Hold DaysCount
         TenDaysCount <= TenDaysCount; --Hold TenDaysCount
-        TotalDaysCntrCO_H <= TotalDaysCntrCO_H; --HoldTotalDaysCntrCO
       --Set 30 Day Month - Days setting function code
       elsif (r_TMR_1Hz = '1') and (ThirtyDayMonths_H = '1') and
             (ThirtyOneDayMonths_H = '0') and (MonthFebruary_H = '0') and
@@ -1459,31 +1355,25 @@ begin
            (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#1#, 4); --can't have 00 day count
           TenDaysCount <= conv_std_logic_vector(10#0#, 4); --should stay same
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#1#, 4)) and
               (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= conv_std_logic_vector(10#1#, 4); --should stay same
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#2#, 4)) and
               (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= conv_std_logic_vector(10#2#, 4); --should stay same
-          TotalDaysCntrCO_H <= '0'; --CO NOT generated in this pass!
         elsif (TenDaysCount = conv_std_logic_vector(10#3#, 4)) and
               (DaysCount = conv_std_logic_vector(10#0#, 4)) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         elsif ((DaysCount = conv_std_logic_vector(10#1#, 4)) and --checks for
                (TenDaysCount = conv_std_logic_vector(10#3#, 4))) then --illegal codes
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         else
           DaysCount <= DaysCount + 1;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --Ten Days Hold and Set functions for the Ten Days Count in the Date Mode
       --This code does not count the Ten Days it just increments the Ten Days
@@ -1496,7 +1386,6 @@ begin
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
         DaysCount <= DaysCount; --Hold DaysCount
         TenDaysCount <= TenDaysCount; --Hold TenDaysCount
-        TotalDaysCntrCO_H <= TotalDaysCntrCO_H; --HoldTotalDaysCntrCO
       --Set 30 Day Month - Ten Days setting function code
       elsif (r_TMR_1Hz = '1') and (ThirtyDayMonths_H = '1') and
             (ThirtyOneDayMonths_H = '0') and (MonthFebruary_H = '0') and
@@ -1506,15 +1395,12 @@ begin
         if (TenDaysCount = conv_std_logic_vector(10#0#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#1#, 4);
           DaysCount <= DaysCount; --should stay same
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#1#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#2#, 4);
           DaysCount <= DaysCount; --should stay same
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#2#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#3#, 4);
           DaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '1'; --CO generated in this pass - YES!
         --I think the above code will take care of the CarryOut signal in this case!
         --Right now the setting procedure makes you set the Ten Days last to even
         --get to the code needed for the CO. Therefore, the CO does/will not get set
@@ -1537,16 +1423,13 @@ begin
         elsif (TenDaysCount = conv_std_logic_vector(10#3#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
           DaysCount <= conv_std_logic_vector(10#1#, 4); --can't have 00 day count
-          TotalDaysCntrCO_H <= '0';
         elsif ((DaysCount = conv_std_logic_vector(10#1#, 4)) and --checks for
                (TenDaysCount = conv_std_logic_vector(10#3#, 4))) then --illegal codes
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         else
           DaysCount <= DaysCount;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --***#4 THIS CODE IS FOR GENERATING THE DAYS COUNT IN MONTHS CONTAINING 31 DAYS***
       elsif (r_TMR_1HZ = '1') and (ThirtyOneDayMonths_H = '1') and
@@ -1555,11 +1438,9 @@ begin
             (TenMinsCntrCO_H = '1') and (MinsCntrCO_H = '1') and
             (TenSecsCntrCO_H = '1') and (SecsCntrCO_H = '1') and
             (TenHrsCntrCO24HrMode_H = '1') then --updates on the 24 Hours Count
-        if (DaysCount = conv_std_logic_vector(10#1#, 4)) and --->= NO
-           (TenDaysCount = conv_std_logic_vector(10#3#, 4)) then
+        if (TotalDaysCntrCO_H = '1') then --last day (31)
           DaysCount <= conv_std_logic_vector(10#1#, 4); --Count goes to 1 here
           TenDaysCount <= conv_std_logic_vector(10#0#, 4); --reset 10Days Count
-          TotalDaysCntrCO_H <= '0';
         elsif (DaysCount = conv_std_logic_vector(10#9#, 4)) and --->= NO
               --using >= should be more robust, BUT caused PROBLEMS in several places!
               ((TenDaysCount = conv_std_logic_vector(10#0#, 4)) or --saves elsif loop
@@ -1567,16 +1448,13 @@ begin
                (TenDaysCount = conv_std_logic_vector(10#2#, 4))) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= TenDaysCount + 1;
-          TotalDaysCntrCO_H <= '0';
         elsif (DaysCount = conv_std_logic_vector(10#0#, 4)) and
               (TenDaysCount = conv_std_logic_vector(10#3#, 4)) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#3#, 4);
-          TotalDaysCntrCO_H <= '1'; --CO generated in this pass
         else
           DaysCount <= DaysCount + 1;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --Days Hold and Set functions for the Days Count in the Date Mode
       --This code does not count the Days it just increments the Days count
@@ -1589,7 +1467,6 @@ begin
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
         DaysCount <= DaysCount; --Hold DaysCount
         TenDaysCount <= TenDaysCount; --Hold TenDaysCount
-        TotalDaysCntrCO_H <= TotalDaysCntrCO_H; --HoldTotalDaysCntrCO
       --Set 31 Day Month - Days setting function code
       elsif (r_TMR_1Hz = '1') and (ThirtyOneDayMonths_H = '1') and
             (ThirtyDayMonths_H = '0') and (MonthFebruary_H = '0') and
@@ -1600,31 +1477,25 @@ begin
            (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4); --should stay same
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#1#, 4)) and
               (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= conv_std_logic_vector(10#1#, 4); --should stay same
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#2#, 4)) and
               (DaysCount = conv_std_logic_vector(10#9#, 4)) then
           DaysCount <= conv_std_logic_vector(10#0#, 4);
           TenDaysCount <= conv_std_logic_vector(10#2#, 4); --should stay same
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#3#, 4)) and
               (DaysCount = conv_std_logic_vector(10#0#, 4)) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#3#, 4);
-          TotalDaysCntrCO_H <= '1'; --CO generated in this pass
         elsif (TenDaysCount = conv_std_logic_vector(10#3#, 4)) and
               (DaysCount = conv_std_logic_vector(10#1#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
           DaysCount <= conv_std_logic_vector(10#1#, 4);
-          TotalDaysCntrCO_H <= '0';
         else
           DaysCount <= DaysCount + 1;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       --Ten Days Hold and Set functions for the Ten Days Count in the Date Mode
       --This code does not count the Ten Days it just increments the Ten Days
@@ -1637,7 +1508,6 @@ begin
             (DebouncedSet10Hrs_Days_H = '0') and (DebouncedSetHours_Days_H = '0') then
         DaysCount <= DaysCount; --Hold DaysCount
         TenDaysCount <= TenDaysCount; --Hold TenDaysCount
-        TotalDaysCntrCO_H <= TotalDaysCntrCO_H; --HoldTotalDaysCntrCO
       --Set 31 Day Month - Ten Days setting function code
       elsif (r_TMR_1Hz = '1') and (ThirtyOneDayMonths_H = '1') and
             (ThirtyDayMonths_H = '0') and (MonthFebruary_H = '0') and
@@ -1647,15 +1517,12 @@ begin
         if (TenDaysCount = conv_std_logic_vector(10#0#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#1#, 4);
           DaysCount <= DaysCount; --should stay same
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#1#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#2#, 4);
           DaysCount <= DaysCount; --should stay same
-          TotalDaysCntrCO_H <= '0';
         elsif (TenDaysCount = conv_std_logic_vector(10#2#, 4)) then
           TenDaysCount <= conv_std_logic_vector(10#3#, 4);
           DaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         --The code had a problem! Was told to do 2 different things when 10Days = 2!
         --Right now the setting procedure makes you set the Days last and
         --therefore this may not even be a problem because the CO gets set as
@@ -1670,11 +1537,9 @@ begin
         elsif (TenDaysCount = conv_std_logic_vector(10#3#, 4)) then
           DaysCount <= conv_std_logic_vector(10#1#, 4);
           TenDaysCount <= conv_std_logic_vector(10#0#, 4);
-          TotalDaysCntrCO_H <= '0';
         else
           DaysCount <= DaysCount;
           TenDaysCount <= TenDaysCount;
-          TotalDaysCntrCO_H <= '0';
         end if;
       end if;
     end if;
@@ -2265,6 +2130,7 @@ begin
   out_r_TMR_1HZ   <= r_TMR_1HZ;       --Same??
   --out_r_TMR_Half_HZ <= r_TMR_Half_HZ;
   out_led_drive   <= r_Blink_1HZ;
+  out_DebouncedTestSw <= DebouncedSetHours_Days_H; --moved out of the debouncer
   --out_DebouncedTestSw <= DebouncedMode12or24Hour_H;
   --out_DebouncedTestSw <= r_TMR_500HZ;
 
