@@ -1,0 +1,337 @@
+--------------------------------------------------------------------------------
+-- Testbench for NixieClockFPGA250Code
+--
+-- HOW TO USE (read this first):
+--
+-- 1. This testbench instantiates your design as-is. But your real clock
+--    constants (c_CNT_1HZ = 10,000,000 etc.) mean it would take a simulated
+--    YEAR to see the calendar roll over -- completely impractical to simulate.
+--
+-- 2. To actually test seconds/minutes/hours/days/months/years rollover in a
+--    reasonable amount of time, make a SEPARATE COPY of your source file
+--    (e.g. NixieClockFPGA250Code_SIM.vhd) used ONLY for simulation, with the
+--    frequency constants shrunk way down, for example:
+--
+--        constant c_CNT_500Hz : natural := 4;      -- was 20000
+--        constant c_CNT_1HZ   : natural := 8;       -- was 10000000
+--        constant c_LED_1HZ   : natural := 8;       -- was 10000000
+--
+--    Compile THAT file (not your real one) into the simulation project only.
+--    Never synthesize the shrunk-constant version -- it's for functional
+--    testing only. Keep your real file untouched for the actual FPGA build.
+--
+--    With c_CNT_1HZ = 8, one "second" tick happens every 8 clock cycles
+--    (800 ns), so you can walk through minutes, hours, days, and even a
+--    full year in well under a second of simulated time.
+--
+-- 3. This testbench assumes your component is compiled with those shrunk
+--    constants for the run. Adjust WAIT times below if you pick different
+--    shrunk values.
+--------------------------------------------------------------------------------
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity NixieClockFPGA250Code_tb is
+end entity NixieClockFPGA250Code_tb;
+
+architecture sim of NixieClockFPGA250Code_tb is
+
+    component NixieClockFPGA250Code is
+        port (
+            SysClk              : in  std_logic;
+            PowerUpReset_L      : in  std_logic;
+            ManualReset_H       : in  std_logic;
+            RunorHoldTime_H     : in  std_logic;
+            TimeorDateMode_H    : in  std_logic;
+            Mode12or24Hour_H    : in  std_logic;
+            SetSecs_Yrs_H       : in  std_logic;
+            Set10Secs_Yrs_H     : in  std_logic;
+            SetMins_Mnths_H     : in  std_logic;
+            Set10Mins_Mnths_H   : in  std_logic;
+            SetHours_Days_H     : in  std_logic;
+            Set10Hrs_Days_H     : in  std_logic;
+            out_r_TMR_500Hz     : out std_logic;
+            out_r_TMR_1HZ       : out std_logic;
+            out_led_drive       : out std_logic;
+            out_DebouncedTestSw : out std_logic;
+            Tube1Digit0, Tube1Digit1, Tube1Digit2, Tube1Digit3 : out std_logic;
+            Tube2Digit0, Tube2Digit1, Tube2Digit2, Tube2Digit3, Tube2Digit4,
+            Tube2Digit5, Tube2Digit6, Tube2Digit7, Tube2Digit8, Tube2Digit9 : out std_logic;
+            Tube3Digit0, Tube3Digit1, Tube3Digit2, Tube3Digit3, Tube3Digit4, Tube3Digit5 : out std_logic;
+            Tube4Digit0, Tube4Digit1, Tube4Digit2, Tube4Digit3, Tube4Digit4,
+            Tube4Digit5, Tube4Digit6, Tube4Digit7, Tube4Digit8, Tube4Digit9 : out std_logic;
+            Tube5Digit0, Tube5Digit1, Tube5Digit2, Tube5Digit3, Tube5Digit4,
+            Tube5Digit5, Tube5Digit6, Tube5Digit7, Tube5Digit8, Tube5Digit9 : out std_logic;
+            Tube6Digit0, Tube6Digit1, Tube6Digit2, Tube6Digit3, Tube6Digit4,
+            Tube6Digit5, Tube6Digit6, Tube6Digit7, Tube6Digit8, Tube6Digit9 : out std_logic
+        );
+    end component;
+
+    -- Clock / reset / control inputs
+    signal SysClk            : std_logic := '0';
+    signal PowerUpReset_L    : std_logic := '0';
+    signal ManualReset_H     : std_logic := '0';
+    signal RunorHoldTime_H   : std_logic := '0';
+    signal TimeorDateMode_H  : std_logic := '0';
+    signal Mode12or24Hour_H  : std_logic := '0';
+    signal SetSecs_Yrs_H     : std_logic := '0';
+    signal Set10Secs_Yrs_H   : std_logic := '0';
+    signal SetMins_Mnths_H   : std_logic := '0';
+    signal Set10Mins_Mnths_H : std_logic := '0';
+    signal SetHours_Days_H   : std_logic := '0';
+    signal Set10Hrs_Days_H   : std_logic := '0';
+
+    -- Misc outputs
+    signal out_r_TMR_500Hz, out_r_TMR_1HZ, out_led_drive, out_DebouncedTestSw : std_logic;
+
+    -- Tube outputs bundled into vectors for easy comparison.
+    -- Bit N of the vector = "DigitN lit" (one-hot), matching the decoders.
+    signal Tube1 : std_logic_vector(3 downto 0);   -- digits 0-3 only
+    signal Tube2 : std_logic_vector(9 downto 0);
+    signal Tube3 : std_logic_vector(5 downto 0);   -- digits 0-5 only
+    signal Tube4 : std_logic_vector(9 downto 0);
+    signal Tube5 : std_logic_vector(9 downto 0);
+    signal Tube6 : std_logic_vector(9 downto 0);
+
+    -- With shrunk constants (c_CNT_500Hz=4, c_CNT_1HZ=8), SysClk period below
+    -- gives a fast but still readable waveform. Adjust to taste.
+    constant CLK_PERIOD : time := 100 ns;  -- pretend "10 MHz" for waveform sanity
+    signal sim_done : boolean := false;
+
+    -- One-hot decode of a BCD digit (0-9) into the 10-bit tube pattern used
+    -- by every Tube2/4/5/6 decoder in the design (bit0 = digit0 ... bit9 = digit9)
+    function onehot10(digit : integer) return std_logic_vector is
+        variable v : std_logic_vector(9 downto 0) := (others => '0');
+    begin
+        if digit >= 0 and digit <= 9 then
+            v(digit) := '1';
+        end if;
+        return v;
+    end function;
+
+    -- Same idea but for the 4-bit tubes (Tube1: digits 0-3, Tube3: digits 0-5)
+    function onehot_n(digit : integer; width : integer) return std_logic_vector is
+        variable v : std_logic_vector(width-1 downto 0) := (others => '0');
+    begin
+        if digit >= 0 and digit < width then
+            v(digit) := '1';
+        end if;
+        return v;
+    end function;
+
+begin
+
+    ----------------------------------------------------------------------
+    -- Clock generation
+    ----------------------------------------------------------------------
+    clk_gen: process
+    begin
+        while not sim_done loop
+            SysClk <= '0';
+            wait for CLK_PERIOD/2;
+            SysClk <= '1';
+            wait for CLK_PERIOD/2;
+        end loop;
+        wait;
+    end process clk_gen;
+
+    ----------------------------------------------------------------------
+    -- DUT instantiation
+    ----------------------------------------------------------------------
+    uut: NixieClockFPGA250Code
+        port map (
+            SysClk              => SysClk,
+            PowerUpReset_L      => PowerUpReset_L,
+            ManualReset_H       => ManualReset_H,
+            RunorHoldTime_H     => RunorHoldTime_H,
+            TimeorDateMode_H    => TimeorDateMode_H,
+            Mode12or24Hour_H    => Mode12or24Hour_H,
+            SetSecs_Yrs_H       => SetSecs_Yrs_H,
+            Set10Secs_Yrs_H     => Set10Secs_Yrs_H,
+            SetMins_Mnths_H     => SetMins_Mnths_H,
+            Set10Mins_Mnths_H   => Set10Mins_Mnths_H,
+            SetHours_Days_H     => SetHours_Days_H,
+            Set10Hrs_Days_H     => Set10Hrs_Days_H,
+            out_r_TMR_500Hz     => out_r_TMR_500Hz,
+            out_r_TMR_1HZ       => out_r_TMR_1HZ,
+            out_led_drive       => out_led_drive,
+            out_DebouncedTestSw => out_DebouncedTestSw,
+            Tube1Digit0 => Tube1(0), Tube1Digit1 => Tube1(1), Tube1Digit2 => Tube1(2), Tube1Digit3 => Tube1(3),
+            Tube2Digit0 => Tube2(0), Tube2Digit1 => Tube2(1), Tube2Digit2 => Tube2(2), Tube2Digit3 => Tube2(3),
+            Tube2Digit4 => Tube2(4), Tube2Digit5 => Tube2(5), Tube2Digit6 => Tube2(6), Tube2Digit7 => Tube2(7),
+            Tube2Digit8 => Tube2(8), Tube2Digit9 => Tube2(9),
+            Tube3Digit0 => Tube3(0), Tube3Digit1 => Tube3(1), Tube3Digit2 => Tube3(2),
+            Tube3Digit3 => Tube3(3), Tube3Digit4 => Tube3(4), Tube3Digit5 => Tube3(5),
+            Tube4Digit0 => Tube4(0), Tube4Digit1 => Tube4(1), Tube4Digit2 => Tube4(2), Tube4Digit3 => Tube4(3),
+            Tube4Digit4 => Tube4(4), Tube4Digit5 => Tube4(5), Tube4Digit6 => Tube4(6), Tube4Digit7 => Tube4(7),
+            Tube4Digit8 => Tube4(8), Tube4Digit9 => Tube4(9),
+            Tube5Digit0 => Tube5(0), Tube5Digit1 => Tube5(1), Tube5Digit2 => Tube5(2), Tube5Digit3 => Tube5(3),
+            Tube5Digit4 => Tube5(4), Tube5Digit5 => Tube5(5), Tube5Digit6 => Tube5(6), Tube5Digit7 => Tube5(7),
+            Tube5Digit8 => Tube5(8), Tube5Digit9 => Tube5(9),
+            Tube6Digit0 => Tube6(0), Tube6Digit1 => Tube6(1), Tube6Digit2 => Tube6(2), Tube6Digit3 => Tube6(3),
+            Tube6Digit4 => Tube6(4), Tube6Digit5 => Tube6(5), Tube6Digit6 => Tube6(6), Tube6Digit7 => Tube6(7),
+            Tube6Digit8 => Tube6(8), Tube6Digit9 => Tube6(9)
+        );
+
+    ----------------------------------------------------------------------
+    -- Stimulus
+    ----------------------------------------------------------------------
+    stim: process
+
+        -- Holds a switch high long enough to clear the debouncer.
+        -- The debounce logic needs the raw input to be high across TWO
+        -- consecutive r_TMR_500HZ pulses plus the current sample, so hold
+        -- well beyond that: several 500Hz-pulse periods.
+        procedure press_switch(signal sw : out std_logic; hold_time : time) is
+        begin
+            sw <= '1';
+            wait for hold_time;
+            sw <= '0';
+        end procedure;
+
+        -- Waits for N rising edges of the (accelerated) 1Hz tick.
+        procedure wait_1hz_ticks(n : integer) is
+        begin
+            for i in 1 to n loop
+                wait until rising_edge(out_r_TMR_1HZ);
+            end loop;
+            wait for 1 ns; -- let signals settle after the edge
+        end procedure;
+
+    begin
+        ------------------------------------------------------------------
+        -- 1) Power-up reset behavior
+        ------------------------------------------------------------------
+        PowerUpReset_L <= '0';
+        wait for 500 ns;
+        PowerUpReset_L <= '1';
+        wait for 500 ns;
+
+        -- Per the source: SecondsCount/TenSecondsCount/MinutesCount/
+        -- TenMinutesCount/HrsCnt/TenHrsCnt all reset to 0.
+        assert Tube6 = onehot10(0)
+            report "FAIL: Seconds tube not showing 0 after reset" severity error;
+        assert Tube5 = onehot10(0)
+            report "FAIL: TenSeconds tube not showing 0 after reset" severity error;
+
+        -- NOTE: DaysCount and MonthsCount reset to 1, not 0 (per the code's
+        -- own comments). If you switch to date mode you should see 1, not 0 -
+        -- verify that explicitly once you're testing the calendar side.
+
+        ------------------------------------------------------------------
+        -- 2) Basic run-mode ticking: watch several seconds pass and check
+        --    the ones/tens rollover boundary (0..9, then carry to tens)
+        ------------------------------------------------------------------
+        RunorHoldTime_H  <= '0';  -- Run mode
+        TimeorDateMode_H <= '0';  -- Time mode
+
+        for expected_sec in 0 to 12 loop
+            wait_1hz_ticks(1);
+            assert Tube6 = onehot10(expected_sec mod 10)
+                report "FAIL: seconds ones digit wrong at tick " & integer'image(expected_sec)
+                severity error;
+            if expected_sec >= 10 then
+                assert Tube5 = onehot10(1)
+                    report "FAIL: seconds tens digit did not carry at tick " & integer'image(expected_sec)
+                    severity error;
+            end if;
+        end loop;
+
+        ------------------------------------------------------------------
+        -- 3) Hold mode: counts should freeze
+        ------------------------------------------------------------------
+        RunorHoldTime_H <= '1';   -- enter Hold, no set switches asserted
+        wait_1hz_ticks(3);
+        -- add an assertion here comparing Tube6/Tube5 against whatever value
+        -- they were at when you entered Hold -- capture it into a variable
+        -- right before setting RunorHoldTime_H, then compare after the wait.
+
+        ------------------------------------------------------------------
+        -- 4) Set-hours boundary case the author flagged as buggy:
+        --    exercising TenHrsCnt = "2" boundary in 24-hour mode.
+        --    (See "Told to do 2 different things when 10Hours = 2!" comment
+        --    in Hrsand10HrsCounter_24HrMode.)
+        --
+        -- Reading the active (uncompiled-out) code carefully:
+        --   * Set10Hrs_Days_H walks TenHrsCnt_24HrMode: 0 -> 1 -> 2 -> 0,
+        --     and resets HrsCnt_24HrMode to 0 on every press.
+        --   * SetHours_Days_H walks HrsCnt_24HrMode 0..9, EXCEPT when
+        --     TenHrsCnt_24HrMode = "2", where it should stop advancing once
+        --     HrsCnt_24HrMode reaches 3 (23:xx is the max valid 24hr hour).
+        --   The abandoned/commented-out lines right after the flagged
+        --   comment suggest the author considered handling this with an
+        --   extra clamp and dropped it. This test proves whether the
+        --   *shipped* code actually clamps at 23, or silently lets the
+        --   ones-digit roll past 3 while tens is still "2" (which would
+        --   display an illegal hour like "24", "25", etc.).
+        ------------------------------------------------------------------
+        RunorHoldTime_H   <= '1';
+        TimeorDateMode_H  <= '0';
+        Mode12or24Hour_H  <= '1';   -- 24-hour mode
+        Set10Hrs_Days_H   <= '0';
+        SetHours_Days_H   <= '0';
+        wait_1hz_ticks(1);
+
+        -- Walk TenHrsCnt_24HrMode from 0 up to 2 using Set10Hrs_Days_H.
+        -- Each press should land on the next tens value and zero HrsCnt.
+        for press in 1 to 2 loop
+            press_switch(Set10Hrs_Days_H, 10 ms);
+            wait_1hz_ticks(1);
+        end loop;
+        assert Tube2 = onehot10(2)
+            report "FAIL: TenHrsCnt_24HrMode did not reach 2 after two Set10Hrs presses"
+            severity error;
+        assert Tube1 = onehot_n(0, 4)
+            report "FAIL: HrsCnt_24HrMode was not reset to 0 when TenHrsCnt reached 2"
+            severity error;
+
+        -- Now walk the ones digit up with SetHours_Days_H while tens = 2.
+        -- Valid 24-hour range tops out at 23, so pressing 4 times (0->1->2->3)
+        -- should land on 3 and a 5th press should NOT advance past 3.
+        for press in 1 to 3 loop
+            press_switch(SetHours_Days_H, 10 ms);
+            wait_1hz_ticks(1);
+        end loop;
+        assert Tube1 = onehot_n(3, 4)
+            report "FAIL: HrsCnt_24HrMode did not reach 3 (i.e. hour=23) as expected"
+            severity error;
+
+        -- The critical check: one more press while TenHrsCnt is still "2"
+        -- must NOT roll HrsCnt past 3 (would display an illegal 24, 25...).
+        press_switch(SetHours_Days_H, 10 ms);
+        wait_1hz_ticks(1);
+        assert Tube1 = onehot_n(3, 4)
+            report "FAIL: hour advanced past 23 while TenHrsCnt=2 -- illegal 24hr value reachable via Set switches!"
+            severity error;
+        assert Tube2 = onehot10(2)
+            report "FAIL: TenHrsCnt_24HrMode changed unexpectedly while clamping at hour 23"
+            severity error;
+
+        ------------------------------------------------------------------
+        -- 5) Date mode / day-of-month boundary the author also flagged:
+        --    "Cannot generate a proper Carry Out when setting the Tens Days
+        --    count!" -- specifically around TenDaysCount = 2.
+        ------------------------------------------------------------------
+        TimeorDateMode_H <= '1';
+        -- TODO: walk DaysCount/TenDaysCount to the boundary for each month
+        -- length case (28/29/30/31 days) using Set10Hrs_Days_H /
+        -- SetHours_Days_H (which double as the day-setting switches in date
+        -- mode) and confirm no illegal day values (e.g. Feb 30, day 00)
+        -- appear on Tube1/Tube2.
+
+        ------------------------------------------------------------------
+        -- 6) Leap year check: force TenYearsCount/YearsCount combinations
+        --    (via the Set-years switches) to hit each LeapYearFlag_H case
+        --    called out in LeapYearDeterminationforMonthsCode, then confirm
+        --    February shows 29 days instead of 28.
+        ------------------------------------------------------------------
+        -- TODO
+
+        report "Testbench reached the end of the scripted stimulus." severity note;
+        sim_done <= true;
+        wait;
+    end process stim;
+
+end architecture sim;
