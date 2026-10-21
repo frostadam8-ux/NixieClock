@@ -14,9 +14,9 @@
 --   date mode:    day of month      : month   : year (2 digits)
 --
 -- Run with GHDL (see run_sim.sh):
---   ghdl -a --std=08 -fsynopsys NixieClockFPGA250Code.vhd NixieClockFPGA250Code_tb.vhd
---   ghdl -e --std=08 -fsynopsys NixieClockFPGA250Code_tb
---   ghdl -r --std=08 -fsynopsys NixieClockFPGA250Code_tb
+--   ghdl -a --std=08 NixieClockFPGA250Code.vhd NixieClockFPGA250Code_tb.vhd
+--   ghdl -e --std=08 NixieClockFPGA250Code_tb
+--   ghdl -r --std=08 NixieClockFPGA250Code_tb
 --------------------------------------------------------------------------------
 
 library ieee;
@@ -112,8 +112,7 @@ begin
     uut: entity work.NixieClockFPGA250Code
         generic map (
             g_CNT_500Hz => 4,
-            g_CNT_1HZ   => TICK_CLKS,
-            g_LED_1HZ   => TICK_CLKS
+            g_CNT_1HZ   => TICK_CLKS
         )
         port map (
             SysClk              => SysClk,
