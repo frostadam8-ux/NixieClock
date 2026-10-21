@@ -8,16 +8,19 @@ Files:
 | `NixieClockFPGA250Code_tb.vhd` | Self-checking testbench (`NixieClockFPGA250Code_tb`). |
 | `run_sim.sh` | Compiles and runs the testbench with GHDL. Exits non-zero on failure. |
 
-`main_sim` is gone. The three timer constants are now generics whose defaults
-are the real 10 MHz values, and the testbench overrides them (a "second" is 64
-clocks). With one source file, a fix can't land in one copy and be missed in
-the other.
+The timer constants are generics whose defaults are the real 10 MHz values;
+the testbench overrides them (a "second" is 64 clocks), so there is one source
+file for both the FPGA and simulation.
+
+The FPGA is a Microsemi **IGLOO AGL250** (`clock_schematic.pdf`). Being flash
+based, it ignores signal initial values (`:= '0'`) at power up, so every
+register that matters is cleared by the reset instead.
 
 ## Running the simulation
 
 ```sh
 sudo apt-get install ghdl      # or a release from github.com/ghdl/ghdl
-./run_sim.sh                   # about 2.5 minutes; ends with "TESTBENCH PASSED"
+./run_sim.sh                   # about 2 minutes; ends with "TESTBENCH PASSED"
 ./run_sim.sh --wave=wave.ghw   # also dump waveforms for GTKWave
 ```
 
@@ -38,14 +41,69 @@ It covers:
    time, and is checked at every hour of a full day.
 8. The manual reset button, `out_DebouncedTestSw` and the LED blink.
 
-The same testbench run against the **original** code reports 15 failures. On
-the fixed code it reports 0. The fixed design also builds as VHDL-93 with
-`-fexplicit` (the way Quartus and ModelSim treat these libraries), and GHDL
-synthesizes it without latches.
+The same testbench run against the **original** code reports 15 failures. The
+current design passes, builds as strict VHDL-93 with only standard IEEE
+libraries, and GHDL synthesizes it without latches.
 
-## What was fixed
+## Optimization (second round)
 
-Each fix is marked `FIXED:` in `NixieClockFPGA250Code.vhd`.
+The design was rewritten around the optimization list from the first round.
+The ports, the switches and what the clock does are the same, and the
+testbench above passes without changes. As an extra check, the previous design
+and this one were simulated side by side with the same random switch and
+button presses for 300,000 simulated seconds (three random seeds), comparing
+every tube every second. They matched everywhere except the one intended
+change listed below. (A deliberately broken copy of the new design was caught
+straight away, so the comparison does see differences.)
+
+| | Before | After |
+|---|---|---|
+| Lines of VHDL | 2,136 | 651 |
+| 3-input LUTs (estimate) | 539 | 370 |
+| Flip-flops (estimate) | 233 | 189 |
+
+The size estimate comes from the open source GHDL + Yosys flow, mapped to
+3-input LUTs, which is close to an IGLOO VersaTile. Libero's numbers will
+differ, but the trend should hold. The AGL250 has 6,144 VersaTiles, so space
+was never tight. The bigger win is that every rule is now in one place.
+
+What changed:
+
+1. **One count-enable chain.** `SecTick -> TenSecTick -> MinTick -> ... ->
+   TenYearTick`: each is a one-clock pulse when that digit should advance,
+   and each stage is the previous one AND "that digit is at its last value".
+   The registered carry flags (`SecsCntrCO_H` and friends) are gone, along
+   with the long AND chains that repeated them, so a carry can never go stale.
+   That was the class of bug behind the day-carry problem.
+2. **One day counter for every month length.** `DaysCounter` was ~500 lines
+   of four near-identical copies; `Days` is ~50. The month length comes from
+   `LastDayOfMonthBCD`.
+3. **No "Hold" branches.** A clocked register keeps its value when it is not
+   assigned, so the `X <= X;` branches (some of them unreachable) are gone.
+4. **One debouncer** for all ten switches (a `for ... generate`), and a
+   **2 flip-flop synchronizer** in front of it, so no logic ever sees a raw,
+   asynchronous switch input.
+5. **The LED toggles on the 1 Hz tick.** The separate 24-bit LED counter is
+   gone. The timers compare with `>=`, so a random power-up value can't make
+   a second last 1.7 s. The `g_LED_1HZ` generic went with the counter.
+6. **Standard IEEE types only.** `numeric_std` with `unsigned(3 downto 0)`
+   digits, so `conv_std_logic_vector(10#9#, 4)` is just `9`.
+   `std_logic_arith`/`std_logic_unsigned` (and `-fsynopsys`) are no longer
+   needed.
+7. **One decoder function** (`to_onehot`) and a single registered stage for
+   the tube outputs (it was two), so the cathode drives never glitch.
+8. **Commented-out code removed.** It is in the git history.
+9. **Tube outputs:** vectors inside the design, but the 54 single-bit
+   **ports are unchanged**, so your Libero pin assignments still apply.
+   Renaming the ports to vectors would mean redoing the pin constraint file.
+
+**The one change in behaviour:** in a leap-year February, pressing the day
+ones button on the 29th now goes to **01**, the same as the last day of every
+other month (and Feb 28 in other years). It used to go to 20.
+
+## What was fixed (first round)
+
+These fixes carried over into the rewrite.
 
 ### 1. Latch on `out_DebouncedTestSw` ("This one was definately causing a problem!!!!!")
 
@@ -70,7 +128,8 @@ with std_logic_unsigned: 3 >= 9 is false
 ```
 
 That is why `>=` misbehaved and every comparison ended up as `=` (`--->= NO`).
-The library is now `std_logic_unsigned`, and `>=` is safe to use. The one
+The first round switched to `std_logic_unsigned`; the rewrite uses
+`numeric_std` `unsigned` digits, so `>=` is safe to use. The one
 ordering comparison already in the code (`HrsCnt_24HrMode < 2` in the 24 hour
 counter) had the same latent bug.
 
@@ -140,76 +199,3 @@ clock stays at zero for as long as the button is held.
   midnight, then becomes the 1st of the next month. To correct it at once
   instead, clamp the day whenever the month or year changes.
 * Holding a set button steps the digit once per second.
-
-## Where to optimize
-
-Rough order, biggest win first. The testbench checks behaviour, not structure,
-so run `./run_sim.sh` after each change and it will catch any regression.
-
-1. **`DaysCounter` is ~500 lines; it can be ~40.** It is four near-identical
-   copies (non-leap Feb, leap Feb, 30-day, 31-day) that differ only in the
-   last day. `LastDayOfMonthBCD` now holds that number, so one copy can do all
-   four: in Run, `if TotalDaysCntrCO_H = '1' then day := 01 elsif ones = 9
-   then ...`. Setting works the same way, compared against
-   `LastDayOfMonthBCD`. The same applies, on a smaller scale, to the hours
-   and months counters.
-
-2. **Delete every "Hold" branch.** A clocked register already keeps its value
-   when it isn't assigned, so `X <= X;` branches do nothing. Several are
-   unreachable anyway: "Hold Ten Hours", "Hold Ten Days" (x4) and "Hold Ten
-   Months" repeat the exact condition of the "Hold" branch just above them.
-   The inner `else` blocks in the debouncers (`Sample1 <= Sample1;` ...) are
-   no-ops too.
-
-3. **Make every carry flag combinational, like the day carry now is.**
-   `SecsCntrCO_H` is just `SecondsCount = 9`, `MinsCntrCO_H` is
-   `MinutesCount = 9`, and so on. As registers, every branch has to keep them
-   right, and that is the class of bug in fix 3. Better still, build one
-   enable chain:
-
-   ```vhdl
-   SecTick  <= r_TMR_1HZ and not DebouncedRunorHoldTime_H;
-   MinTick  <= SecTick  when SecondsCount = 9 and TenSecondsCount = 5 else '0';
-   HourTick <= MinTick  when MinutesCount = 9 and TenMinutesCount = 5 else '0';
-   DayTick  <= HourTick when TenHrsCnt_24HrMode = 2 and HrsCnt_24HrMode = 3 else '0';
-   ```
-
-   Then each counter tests one signal instead of AND-ing up to eight
-   (`TenMinsCntrCO_H and MinsCntrCO_H and TenSecsCntrCO_H and ...`).
-
-4. **One debouncer instead of ten.** The 10 debounce processes (~250 lines) are
-   identical apart from names. Write it once, as a small entity or a
-   `for ... generate` over a `std_logic_vector` of the switches.
-
-   While you're there, **add a 2-flop synchronizer**: the raw, asynchronous
-   switch input goes straight into logic (`... and (SetHours_Days_H)`), which
-   can go metastable. Sample it through two flip-flops first, and use the
-   synchronized copy everywhere.
-
-5. **The LED blink timer duplicates the 1 Hz timer.** `p_TMR_1HZ` and
-   `p_Blink_LED` are both 24-bit counters to 10,000,000 that run in lock step.
-   Toggle `r_Blink_1HZ` whenever `r_TMR_1HZ = '1'` and drop `r_LED_1HZ`: that
-   saves 24 flip-flops and a comparator.
-
-6. **Use standard IEEE types.** `std_logic_arith`/`std_logic_unsigned` are old
-   Synopsys packages, not IEEE standard, and the file also pulls in
-   `numeric_std`, which declares the same type names. Pick `numeric_std` only:
-   store digits as `unsigned(3 downto 0)` (or `natural range 0 to 9`), so
-   `conv_std_logic_vector(10#9#, 4)` becomes just `9`. Most of the file's
-   length is those calls.
-
-7. **One decoder function.** The six 10-bit decoders and eight mux processes
-   could be one `function to_onehot(d : unsigned) return std_logic_vector` and
-   a few lines of muxing. The extra two register stages (mux, then decoder)
-   add 200 ns of latency, which is invisible, so registering them is optional.
-
-8. **Remove commented-out code.** The unused 10 Hz/4 Hz/0.5 Hz timers, Brent's
-   debouncer and the old Test processes are in git history if you want them.
-
-9. **Tube outputs as vectors** (`Tube2 : out std_logic_vector(9 downto 0)`)
-   instead of 54 single-bit ports. That means updating the pin assignments, so
-   it is the least urgent.
-
-For a sense of size: once 1-3 are done, the counters (seconds through years)
-should fit in about 200 lines, compared with ~1100 now, and that is where
-every bug so far has been.
