@@ -15,16 +15,16 @@ FPGA may differ. Fill in the **Old pin** column.
 - FPGA pin 1 is at the dot on the chip; pins count counter-clockwise,
   25 per side (1-25 left, 26-50 bottom, 51-75 right, 76-100 top, with the
   chip oriented so pin 1 is top-left).
-- Start with the first five rows. If those all match the **Rev 4.0 pin**, the
-  board is probably routed the same; check the rest quickly rather than
-  hunting for each one.
+- The old board is **not** routed the same as Rev 4.0 (the reset moved from
+  pin 6 to pin 12, which is a ground pin on the AGL250 board), so trace every
+  row.
 
 ## Inputs and clock
 
 | Signal | Leaves main board at | Expect | Rev 4.0 pin | Old pin |
 |---|---|---|---|---|
-| SysClk | X1 oscillator pad 3 (output) | 249 Ω | 13 | |
-| PowerUpReset_L | U5 (MCP809) pin 2 | 4.99 kΩ | 6 | |
+| SysClk | X1 oscillator pad 3 (output) | 249 Ω (old board: 0 Ω, no resistor) | 13 | 13 |
+| PowerUpReset_L | U5 (MCP809) pin 2 | 4.99 kΩ | 6 | 12 |
 | TimeorDateMode_H | P3 pin 26 | 4.99 kΩ | 63 | |
 | Tube1Digit1 | J1 pin 15 | 4.99 kΩ | 76 | |
 | Tube6Digit9 | J2 pin 12 | 4.99 kΩ | 44 | |
