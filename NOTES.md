@@ -7,6 +7,9 @@ Files:
 | `NixieClockFPGA250Code.vhd` | The design (`NixieClockFPGA250Code`). Synthesize this one. |
 | `NixieClockFPGA250Code_tb.vhd` | Self-checking testbench (`NixieClockFPGA250Code_tb`). |
 | `run_sim.sh` | Compiles and runs the testbench with GHDL. Exits non-zero on failure. |
+| `NixieClockAGL030.vhd` | Top level for the older AGL030 clock (`NixieClockAGL030`). Wraps the design above. |
+| `NixieClock_AGL030_io.pdc` | Pin constraints for the AGL030 clock. |
+| `AGL030_pin_trace.md` | The AGL030 board's pins, traced by hand from the Rev 4.0 schematic's headers. |
 
 The timer constants are generics whose defaults are the real 10 MHz values;
 the testbench overrides them (a "second" is 64 clocks), so there is one source
@@ -15,6 +18,24 @@ file for both the FPGA and simulation.
 The FPGA is a Microsemi **IGLOO AGL250** (`clock_schematic.pdf`). Being flash
 based, it ignores signal initial values (`:= '0'`) at power up, so every
 register that matters is cleared by the reset instead.
+
+## Building for the older AGL030 clock
+
+The older clock uses an **AGL030V5-VQG100** (768 tiles). The same design
+fits: the AGL250 build used 592 tiles. Its board is routed differently from
+Rev 4.0, so it has its own pin file.
+
+In Libero, make a separate project (so the AGL250 project stays as it is):
+
+- Family IGLOO, die **AGL030V5**, package **100 VQFP**, speed STD,
+  core voltage 1.5 V.
+- Add `NixieClockFPGA250Code.vhd` and `NixieClockAGL030.vhd`; set
+  **`NixieClockAGL030`** as the root (top level).
+- Import `NixieClock_AGL030_io.pdc` as the I/O constraint file.
+
+The wrapper drops the three test-point outputs, which the old board doesn't
+have. The old board feeds the 10 MHz clock to pin 13 without the 249 ohm
+series resistor of Rev 4.0; that doesn't matter to the design.
 
 ## Running the simulation
 
